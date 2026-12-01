@@ -478,6 +478,30 @@ async function renderPreview(){ document.querySelectorAll('.chip').forEach(c=>c.
   busy('Aplicant el filtre…'); await tick();
   finalCanvas=rotated(applyFilter(cur.warped,cur.filter),cur.rot);
   const pv=$('#pv'); pv.width=finalCanvas.width; pv.height=finalCanvas.height; pv.getContext('2d').drawImage(finalCanvas,0,0); busy(''); }
+/* background worker: straightens, filters and compresses captured pages so the camera never waits */
+let worker=null, wSeq=0; const wJobs=new Map();
+try{ if(window.Worker && window.OffscreenCanvas){
+  const code=`const MAXOUT=${MAXOUT};\n`+[solve,homog,warp,background,applyFilter,sharpen].map(fn=>fn.toString()).join('\n')+`
+  onmessage=async e=>{ const {id,buf,w,h,q,filter,rot}=e.data; try{
+    const img=applyFilter(warp(new Uint8ClampedArray(buf),w,h,q),filter);
+    const c0=new OffscreenCanvas(img.width,img.height); c0.getContext('2d').putImageData(img,0,0);
+    const sw=rot%180!==0, c=new OffscreenCanvas(sw?img.height:img.width, sw?img.width:img.height), x=c.getContext('2d');
+    x.translate(c.width/2,c.height/2); x.rotate(rot*Math.PI/180); x.drawImage(c0,-img.width/2,-img.height/2);
+    const s=Math.min(1,360/Math.max(c.width,c.height)), t=new OffscreenCanvas(Math.max(1,Math.round(c.width*s)),Math.max(1,Math.round(c.height*s)));
+    t.getContext('2d').drawImage(c,0,0,t.width,t.height);
+    postMessage({id, out:await c.convertToBlob({type:'image/jpeg',quality:0.92}), thumb:await t.convertToBlob({type:'image/jpeg',quality:0.8})});
+  }catch(err){ postMessage({id, error:String(err)}); } };`;
+  worker=new Worker(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+  worker.onmessage=e=>{ const j=wJobs.get(e.data.id); if(!j) return; wJobs.delete(e.data.id); e.data.error?j.rej(new Error(e.data.error)):j.res(e.data); };
+  worker.onerror=()=>{ worker=null; wJobs.forEach(j=>j.rej(new Error('worker'))); wJobs.clear(); };
+} }catch(e){ worker=null; }
+function processInBackground(data,w,h,q,filter,rot){ // resolves {out, thumb}
+  if(!worker){ const fc=rotated(applyFilter(warp(data,w,h,q),filter),rot);
+    return Promise.all([toBlob(fc,0.92), toBlob(canvasFrom(fc,360),0.8)]).then(([out,thumb])=>({out,thumb})); }
+  const id=++wSeq; return new Promise((res,rej)=>{ wJobs.set(id,{res,rej}); worker.postMessage({id,buf:data.buffer,w,h,q,filter,rot},[data.buffer]); }); }
+async function storeBlobs(p,out,thumb){ p.out=out; p.thumb=thumb; dropUrl(p.id);
+  if(p.isNew){ delete p.isNew; removeExamples(); pages.push(p); }
+  saveOrder(); render(); }
 async function storePage(p, fc){
   p.out=await toBlob(fc,0.92); p.thumb=await toBlob(canvasFrom(fc,360),0.8);
   dropUrl(p.id);
@@ -510,10 +534,11 @@ $('#edClose').onclick=()=>{ queue=[]; closeEditor(); };
 /* ---------- live camera ---------- */
 const vid=$('#vid'), ov=$('#ov'); let stream=null, liveOK=!window.claude, raf=0, lastT=0, smQ=null, prevQ=null, stableSince=0, holdUntil=0, autoOn=true, shooting=false, camAdded=0, armed=true, shotQ=null;
 try{ autoOn=localStorage.getItem('escaner-auto')!=='0'; }catch(e){}
-let hiRes=true; try{ hiRes=localStorage.getItem('escaner-hires')!=='0'; }catch(e){}
+let pending=0, saveChain=Promise.resolve();
+let hiRes=false; try{ hiRes=localStorage.getItem('escaner-hires2')==='1'; }catch(e){}
 function setAuto(){ const b=$('#autoBtn'); b.setAttribute('aria-pressed',String(autoOn)); b.textContent='Automàtica: '+(autoOn?'sí':'no');
   const h=$('#hiBtn'); h.hidden=!window.ImageCapture; h.setAttribute('aria-pressed',String(hiRes)); h.textContent='Qualitat: '+(hiRes?'màxima':'ràpida'); }
-$('#hiBtn').onclick=()=>{ hiRes=!hiRes; setAuto(); try{ localStorage.setItem('escaner-hires',hiRes?'1':'0'); }catch(e){} };
+$('#hiBtn').onclick=()=>{ hiRes=!hiRes; setAuto(); try{ localStorage.setItem('escaner-hires2',hiRes?'1':'0'); }catch(e){} };
 $('#autoBtn').onclick=()=>{ autoOn=!autoOn; setAuto(); try{ localStorage.setItem('escaner-auto',autoOn?'1':'0'); }catch(e){} };
 $('#camTile').addEventListener('click',e=>{ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia){ e.preventDefault(); startCapture(); } });
 function startCapture(){ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) openCamera(); else $('#camIn').click(); }
@@ -527,10 +552,10 @@ async function openCamera(){
   try{ await vid.play(); }catch(e){}
   cancelAnimationFrame(raf); raf=requestAnimationFrame(loop);
 }
-function closeCamera(){ cancelAnimationFrame(raf); raf=0; if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } vid.srcObject=null; $('#cam').hidden=true; document.body.style.overflow='';
+async function closeCamera(){ if(pending){ busy('Acabant de desar les pàgines…'); await saveChain; busy(''); } cancelAnimationFrame(raf); raf=0; if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } vid.srcObject=null; $('#cam').hidden=true; document.body.style.overflow='';
   if(camAdded) toast(`${camAdded} ${camAdded===1?'pàgina afegida':'pàgines afegides'}`); }
 $('#camClose').onclick=closeCamera; $('#camDone').onclick=closeCamera;
-$('#lastBtn').onclick=()=>{ closeCamera(); const p=pages[pages.length-1]; if(p) openEditor(p); };
+$('#lastBtn').onclick=async()=>{ await closeCamera(); const p=pages[pages.length-1]; if(p) openEditor(p); };
 document.addEventListener('visibilitychange',()=>{ if(document.hidden && stream) closeCamera(); });
 const small=document.createElement('canvas');
 function frameQuad(){ const vw=vid.videoWidth, vh=vid.videoHeight; if(!vw) return null;
@@ -582,11 +607,13 @@ async function shoot(){ if(shooting||!vid.videoWidth) return; shooting=true;
         if(im.naturalWidth*im.naturalHeight > c.width*c.height*1.2){ const c2=canvasFrom(im,MAXIN), q2=quadFor(c2,liveQ);
           if(sharpness(c2,q2) >= sharpness(c,q)*0.85){ c=c2; q=q2; } } }catch(e){} }
     const data=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height).data;
-    const fc=rotated(applyFilter(warp(data,c.width,c.height,q),defFilter()),0);
-    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src:await toBlob(c,0.92), corners:q, filter:defFilter(), rot:0, isNew:true};
-    await storePage(p, fc); camAdded++;
-    $('#lastImg').src=urlOf(p); $('#lastN').textContent=pages.length; $('#lastBtn').style.visibility='visible';
-    $('#camMsg').textContent=`Pàgina ${pages.length} desada. Passa a la següent`;
+    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), corners:q, filter:defFilter(), rot:0, isNew:true};
+    const srcP=toBlob(c,0.92), resP=processInBackground(data,c.width,c.height,q,p.filter,0);
+    pending++; camAdded++; const n=pages.length+pending;
+    $('#camMsg').textContent=`Pàgina ${n} feta. Passa a la següent`;
+    saveChain=saveChain.then(async()=>{ try{ const [src,r]=await Promise.all([srcP,resP]); p.src=src; await storeBlobs(p,r.out,r.thumb);
+        $('#lastImg').src=urlOf(p); $('#lastN').textContent=pages.length; $('#lastBtn').style.visibility='visible'; }
+      catch(e){ camAdded--; toast('No s\'ha pogut desar una foto.'); } finally{ pending--; } });
   }catch(e){ toast('No s\'ha pogut desar la foto.'); }
   shotQ=liveQ; armed=false; stableSince=0; prevQ=null; holdUntil=performance.now()+1500; shooting=false; }
 $('#shutBtn').onclick=()=>shoot();
