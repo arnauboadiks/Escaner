@@ -209,7 +209,10 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
     <div class="flash" id="flash"></div>
     <div class="ct">
       <button class="ib" id="camClose" type="button" aria-label="Tanca la càmera"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-      <button class="chip" id="autoBtn" type="button" aria-pressed="true">Foto automàtica: sí</button>
+      <div style="display:flex;gap:8px">
+        <button class="chip" id="hiBtn" type="button" aria-pressed="true">Qualitat: màxima</button>
+        <button class="chip" id="autoBtn" type="button" aria-pressed="true">Automàtica: sí</button>
+      </div>
     </div>
     <div class="msg" id="camMsg">Apunta al full</div>
   </div>
@@ -507,7 +510,10 @@ $('#edClose').onclick=()=>{ queue=[]; closeEditor(); };
 /* ---------- live camera ---------- */
 const vid=$('#vid'), ov=$('#ov'); let stream=null, liveOK=!window.claude, raf=0, lastT=0, smQ=null, prevQ=null, stableSince=0, holdUntil=0, autoOn=true, shooting=false, camAdded=0, armed=true, shotQ=null;
 try{ autoOn=localStorage.getItem('escaner-auto')!=='0'; }catch(e){}
-function setAuto(){ const b=$('#autoBtn'); b.setAttribute('aria-pressed',String(autoOn)); b.textContent='Foto automàtica: '+(autoOn?'sí':'no'); }
+let hiRes=true; try{ hiRes=localStorage.getItem('escaner-hires')!=='0'; }catch(e){}
+function setAuto(){ const b=$('#autoBtn'); b.setAttribute('aria-pressed',String(autoOn)); b.textContent='Automàtica: '+(autoOn?'sí':'no');
+  const h=$('#hiBtn'); h.hidden=!window.ImageCapture; h.setAttribute('aria-pressed',String(hiRes)); h.textContent='Qualitat: '+(hiRes?'màxima':'ràpida'); }
+$('#hiBtn').onclick=()=>{ hiRes=!hiRes; setAuto(); try{ localStorage.setItem('escaner-hires',hiRes?'1':'0'); }catch(e){} };
 $('#autoBtn').onclick=()=>{ autoOn=!autoOn; setAuto(); try{ localStorage.setItem('escaner-auto',autoOn?'1':'0'); }catch(e){} };
 $('#camTile').addEventListener('click',e=>{ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia){ e.preventDefault(); startCapture(); } });
 function startCapture(){ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) openCamera(); else $('#camIn').click(); }
@@ -551,26 +557,38 @@ function drawOverlay(prog){ const r=ov.getBoundingClientRect(), dpr=Math.min(2,w
   x.beginPath(); smQ.forEach((p,i)=>{ const X=ox+p[0]*s, Y=oy+p[1]*s; i?x.lineTo(X,Y):x.moveTo(X,Y); }); x.closePath();
   const col = prog>0 ? `rgba(${Math.round(91-40*prog)},${Math.round(132+70*prog)},${Math.round(255-130*prog)},` : 'rgba(91,132,255,';
   x.fillStyle=col+'0.22)'; x.fill(); x.lineWidth=3*dpr; x.strokeStyle=col+'1)'; x.stroke(); }
+function sharpness(c,q){ // variance of the Laplacian over the middle of the page, at a fixed size
+  const xs=q.map(p=>p[0]), ys=q.map(p=>p[1]); let x0=Math.max(0,Math.min(...xs)), y0=Math.max(0,Math.min(...ys));
+  const bw=Math.min(c.width,Math.max(...xs))-x0, bh=Math.min(c.height,Math.max(...ys))-y0; if(bw<20||bh<20) return 0;
+  x0+=bw*.15; y0+=bh*.15; const w=bw*.7, h=bh*.7, W=480, H=Math.max(8,Math.round(h*W/w));
+  const t=document.createElement('canvas'); t.width=W; t.height=H; const x=t.getContext('2d',{willReadFrequently:true}); x.drawImage(c,x0,y0,w,h,0,0,W,H);
+  const d=x.getImageData(0,0,W,H).data, g=new Float32Array(W*H); for(let i=0;i<W*H;i++) g[i]=d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114;
+  let s=0,s2=0,n=0; for(let yy=1;yy<H-1;yy++) for(let xx=1;xx<W-1;xx++){ const i=yy*W+xx, l=4*g[i]-g[i-1]-g[i+1]-g[i-W]-g[i+W]; s+=l; s2+=l*l; n++; }
+  const m=s/n; return s2/n-m*m; }
+function frameCanvas(){ const vw=vid.videoWidth, vh=vid.videoHeight, sc=Math.min(1,MAXIN/Math.max(vw,vh));
+  const c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc); c.getContext('2d').drawImage(vid,0,0,c.width,c.height); return c; }
+function quadFor(c, liveQ){ const vw=vid.videoWidth, vh=vid.videoHeight, same=Math.abs(c.width/c.height-vw/vh)<0.02, k=c.width/vw;
+  return orderCorners((liveQ&&same) ? liveQ.map(p=>[p[0]*k,p[1]*k]) : (detect(c)||defaultCorners(c.width,c.height))); }
 async function shoot(){ if(shooting||!vid.videoWidth) return; shooting=true;
+  const liveQ=smQ;
+  // 1) grab the current video frame right away, so a later movement can't spoil it
+  let c=frameCanvas(), q=quadFor(c,liveQ);
   const fl=$('#flash'); fl.classList.add('on'); requestAnimationFrame(()=>requestAnimationFrame(()=>fl.classList.remove('on')));
   try{
-    const vw=vid.videoWidth, vh=vid.videoHeight, liveQ=smQ;
-    let c=null;   // prefer a full-resolution still photo when the browser supports it
-    try{ if(window.ImageCapture&&stream){ $('#camMsg').textContent='Fent la foto…';
-      const blob=await new ImageCapture(stream.getVideoTracks()[0]).takePhoto(); const im=await loadImg(blob);
-      if(im.naturalWidth*im.naturalHeight > vw*vh) c=canvasFrom(im,MAXIN); } }catch(e){ c=null; }
-    if(!c){ const sc=Math.min(1,MAXIN/Math.max(vw,vh)); c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc); c.getContext('2d').drawImage(vid,0,0,c.width,c.height); }
-    const sameShape=Math.abs(c.width/c.height - vw/vh) < 0.02, k=c.width/vw;
-    let q = (liveQ && sameShape) ? liveQ.map(p=>[p[0]*k,p[1]*k]) : (detect(c) || defaultCorners(c.width,c.height));
-    q=orderCorners(q);
+    // 2) also ask for a full-resolution photo; keep it only if it came out at least as sharp
+    if(hiRes && window.ImageCapture && stream){ $('#camMsg').textContent='No et moguis…';
+      try{ const blob=await Promise.race([ new ImageCapture(stream.getVideoTracks()[0]).takePhoto(), new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),3500)) ]);
+        const im=await loadImg(blob);
+        if(im.naturalWidth*im.naturalHeight > c.width*c.height*1.2){ const c2=canvasFrom(im,MAXIN), q2=quadFor(c2,liveQ);
+          if(sharpness(c2,q2) >= sharpness(c,q)*0.85){ c=c2; q=q2; } } }catch(e){} }
     const data=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height).data;
     const fc=rotated(applyFilter(warp(data,c.width,c.height,q),defFilter()),0);
-    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src:await toBlob(c,0.9), corners:q, filter:defFilter(), rot:0, isNew:true};
+    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src:await toBlob(c,0.92), corners:q, filter:defFilter(), rot:0, isNew:true};
     await storePage(p, fc); camAdded++;
     $('#lastImg').src=urlOf(p); $('#lastN').textContent=pages.length; $('#lastBtn').style.visibility='visible';
     $('#camMsg').textContent=`Pàgina ${pages.length} desada. Passa a la següent`;
   }catch(e){ toast('No s\'ha pogut desar la foto.'); }
-  shotQ=smQ; armed=false; stableSince=0; prevQ=null; holdUntil=performance.now()+1500; shooting=false; }
+  shotQ=liveQ; armed=false; stableSince=0; prevQ=null; holdUntil=performance.now()+1500; shooting=false; }
 $('#shutBtn').onclick=()=>shoot();
 
 /* ---------- export ---------- */
