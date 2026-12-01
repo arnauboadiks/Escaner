@@ -154,9 +154,12 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
 
 <div class="bar"><div class="in">
   <button class="btn ghost" id="newBtn" type="button">Nou</button>
+  <button class="btn" id="shareBtn" type="button" hidden>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
+    Comparteix</button>
   <button class="btn pri" id="expBtn" type="button" style="flex:2">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
-    Desar document</button>
+    <span id="expLbl">Desar document</span></button>
 </div></div>
 
 <!-- editor -->
@@ -219,10 +222,13 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
 
 <div class="scrim" id="scrim" hidden></div>
 <div class="sheet" id="sheet" hidden><div class="in">
-  <h3>Com el vols desar?</h3>
+  <h3 id="sheetTitle">Com el vols desar?</h3>
   <button class="opt" id="oPdf" type="button">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>
     <div><b>PDF</b><span id="pdfInfo">Totes les pàgines en un sol fitxer, mida A4</span></div></button>
+  <button class="opt" id="oShareJpg" type="button" hidden>
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></svg>
+    <div><b>Imatges JPG</b><span>Totes les pàgines com a fotos</span></div></button>
   <button class="opt" id="oJpg" type="button">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></svg>
     <div><b>Imatges JPG</b><span>Una imatge per pàgina, una darrere l'altra</span></div></button>
@@ -377,7 +383,7 @@ function render(){
     g.appendChild(el); });
   $('#empty').hidden = pages.length>0;
   $('#count').textContent = pages.length ? `${pages.length} ${pages.length===1?'pàgina':'pàgines'}` : '';
-  $('#expBtn').disabled = !pages.length;
+  $('#expBtn').disabled = !pages.length; $('#shareBtn').disabled = !pages.length;
 }
 $('#grid').addEventListener('click', e=>{
   const b=e.target.closest('[data-act]'); if(!b) return; const card=b.closest('.card'); const i=pages.findIndex(p=>p.id===card.dataset.id); if(i<0) return;
@@ -390,7 +396,7 @@ $('#grid').addEventListener('click', e=>{
 });
 
 let toastT;
-function toast(msg, undo){ $('#toastTxt').textContent=msg; const b=$('#toastBtn'); b.hidden=!undo; b.onclick=()=>{ $('#toast').hidden=true; undo&&undo(); };
+function toast(msg, undo, label){ $('#toastTxt').textContent=msg; const b=$('#toastBtn'); b.hidden=!undo; b.textContent=label||'Desfés'; b.onclick=()=>{ $('#toast').hidden=true; undo&&undo(); };
   $('#toast').hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>{$('#toast').hidden=true;}, undo?6000:3500); }
 function busy(t){ $('#busyTxt').textContent=t||'Un moment…'; $('#busy').hidden=!t; }
 const tick=()=>new Promise(r=>setTimeout(r,30));
@@ -586,11 +592,25 @@ async function makePdf(){ const {jsPDF}=window.jspdf; let doc;
     const r=Math.min(pw/iw,ph/ih), w=iw*r, h=ih*r; const bytes=new Uint8Array(await blob.arrayBuffer());
     doc.addImage(bytes,'JPEG',(pw-w)/2,(ph-h)/2,w,h,undefined,'NONE'); }
   doc.setProperties({title:baseName()}); return doc.output('blob'); }
-function openSheet(){ $('#pdfInfo').textContent=`${pages.length} ${pages.length===1?'pàgina':'pàgines'} en un sol fitxer, mida A4 (210 × 297 mm)`;
+/* share through the phone's own share menu (WhatsApp, Gmail, Drive…) */
+const canShareFiles = !window.claude && !!navigator.share && !!navigator.canShare && (()=>{ try{ return navigator.canShare({files:[new File(['x'],'x.pdf',{type:'application/pdf'})]}); }catch(e){ return false; } })();
+let sheetMode='save';
+if(canShareFiles){ $('#shareBtn').hidden=false; $('#expLbl').textContent='Desa'; }
+async function shareFiles(files){
+  const go=async()=>{ try{ await navigator.share({files, title:baseName()}); }catch(e){ if(e&&e.name!=='AbortError') toast('No s\'ha pogut compartir.'); } };
+  try{ await navigator.share({files, title:baseName()}); }
+  catch(e){ if(e&&e.name==='NotAllowedError') toast('El fitxer ja està a punt.', go, 'Comparteix'); else if(e&&e.name!=='AbortError') toast('No s\'ha pogut compartir.'); } }
+$('#shareBtn').onclick=()=>{ sheetMode='share'; openSheet(); };
+$('#oShareJpg').onclick=async()=>{ closeSheet(); const files=pages.map((p,i)=>new File([p.out], `${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, {type:'image/jpeg'})); await shareFiles(files); };
+function openSheet(){ const sh=sheetMode==='share'; $('#sheetTitle').textContent=sh?'Què vols compartir?':'Com el vols desar?';
+  $('#oJpg').hidden=sh; $('#oZip').hidden=sh; $('#oShareJpg').hidden=!sh;
+  $('#pdfInfo').textContent=`${pages.length} ${pages.length===1?'pàgina':'pàgines'} en un sol fitxer, mida A4 (210 × 297 mm)`;
   $('#scrim').hidden=false; $('#sheet').hidden=false; }
 function closeSheet(){ $('#scrim').hidden=true; $('#sheet').hidden=true; }
-$('#expBtn').onclick=openSheet; $('#scrim').onclick=closeSheet; $('#oCancel').onclick=closeSheet;
-$('#oPdf').onclick=async()=>{ closeSheet(); try{ const b=await makePdf(); busy(''); if(await saveFile(baseName()+'.pdf',b)) toast('PDF desat'); }catch(e){ busy(''); toast('No s\'ha pogut crear el PDF.'); } };
+$('#expBtn').onclick=()=>{ sheetMode='save'; openSheet(); }; $('#scrim').onclick=closeSheet; $('#oCancel').onclick=closeSheet;
+$('#oPdf').onclick=async()=>{ closeSheet(); const sh=sheetMode==='share'; try{ const b=await makePdf(); busy('');
+  if(sh) await shareFiles([new File([b], baseName()+'.pdf', {type:'application/pdf'})]);
+  else if(await saveFile(baseName()+'.pdf',b)) toast('PDF desat'); }catch(e){ busy(''); toast('No s\'ha pogut crear el PDF.'); } };
 $('#oJpg').onclick=async()=>{ closeSheet(); const n=pages.length; let ok=0;
   for(let i=0;i<n;i++){ const r=await saveFile(n===1?baseName()+'.jpg':`${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, pages[i].out); if(!r) break; ok++; }
   if(ok) toast(ok===1?'Imatge desada':`${ok} imatges desades`); };
