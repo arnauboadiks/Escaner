@@ -181,9 +181,9 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
   </div>
   <div class="tools" id="t2" hidden>
     <div class="chips" id="chips">
+      <button class="chip" data-f="color" type="button">Color millorat</button>
       <button class="chip" data-f="doc" type="button">Document</button>
       <button class="chip" data-f="bw" type="button">Blanc i negre</button>
-      <button class="chip" data-f="color" type="button">Color millorat</button>
       <button class="chip" data-f="orig" type="button">Original</button>
     </div>
     <div class="acts">
@@ -192,7 +192,10 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>Gira</button>
       <button class="btn pri" id="bSave" type="button">Desa</button>
     </div>
-    <button class="btn" id="bSaveMore" type="button">Desa i fes-ne una altra</button>
+    <div class="acts">
+      <button class="btn" id="bAll" type="button">Aplica a totes</button>
+      <button class="btn" id="bSaveMore" type="button">Desa i fes-ne una altra</button>
+    </div>
   </div>
 </section>
 
@@ -226,6 +229,7 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
   <button class="opt" id="oZip" type="button">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z"/><path d="M12 3v2M12 7v2M12 11v2M10 15h4v3h-4z"/></svg>
     <div><b>Imatges en un ZIP</b><span>Totes les imatges dins d'un sol fitxer comprimit</span></div></button>
+  <label class="note" for="smallPdf" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="smallPdf"> Fitxer més petit (perd una mica de qualitat)</label>
   <p class="note" id="dlNote" hidden></p>
   <button class="btn" id="oCancel" type="button">Tanca</button>
 </div></div>
@@ -236,7 +240,7 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
 <script>
 (() => {
 const $ = s => document.querySelector(s);
-const MAXIN = 2200, MAXOUT = 2000;
+const MAXIN = 4000, MAXOUT = 3600;   // ~A4 at 300 dpi is 2480 × 3508 px
 let pages = [];          // {id, order, src, corners, filter, rot, out, thumb, example}
 let queue = [];          // pending files from the gallery
 let cur = null;          // editing state
@@ -260,7 +264,7 @@ function saveName(){ const v = $('#docName').value; tx('meta', st => st.put(v,'n
 /* ---------- image helpers ---------- */
 function loadImg(blob){ return new Promise((res,rej)=>{ const u = URL.createObjectURL(blob); const im = new Image();
   im.onload = () => { res(im); setTimeout(()=>URL.revokeObjectURL(u),0); }; im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); }; im.src = u; }); }
-function toBlob(c, q=0.88){ return new Promise(r => c.toBlob(r,'image/jpeg',q)); }
+function toBlob(c, q=0.92){ return new Promise(r => c.toBlob(r,'image/jpeg',q)); }
 function canvasFrom(im, max){ const w = im.naturalWidth||im.width, h = im.naturalHeight||im.height; const s = Math.min(1, max/Math.max(w,h));
   const c = document.createElement('canvas'); c.width = Math.max(1,Math.round(w*s)); c.height = Math.max(1,Math.round(h*s));
   const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im,0,0,c.width,c.height); return c; }
@@ -345,8 +349,15 @@ function applyFilter(src, f){
     else if(f==='doc'){ let v=(nb-0.45)/(0.95-0.45); v=v<0?0:v>1?1:v; v=Math.pow(v,1.6)*255; d[k]=d[k+1]=d[k+2]=v; }
     else { const m=1.08*235/bg[i]; for(let c=0;c<3;c++){ let v=d[k+c]*m; v=(v-30)*1.12; d[k+c]=v; } }
   }
+  if(f!=='bw') sharpen(out);
   return out;
 }
+function sharpen(img){ // unsharp mask with a 3×3 box blur, makes letters crisper
+  const w=img.width,h=img.height,d=img.data, src=new Uint8ClampedArray(d), amt=0.6, W4=w*4;
+  for(let y=1;y<h-1;y++) for(let x=1;x<w-1;x++){ const i=(y*w+x)*4;
+    for(let c=0;c<3;c++){ const k=i+c;
+      const b=(src[k-W4-4]+src[k-W4]+src[k-W4+4]+src[k-4]+src[k]+src[k+4]+src[k+W4-4]+src[k+W4]+src[k+W4+4])/9;
+      d[k]=src[k]+amt*(src[k]-b); } } }
 function rotated(img, rot){ // ImageData -> canvas
   const c0=document.createElement('canvas'); c0.width=img.width; c0.height=img.height; c0.getContext('2d').putImageData(img,0,0);
   if(!rot) return c0; const c=document.createElement('canvas'); const sw=rot%180!==0;
@@ -390,8 +401,8 @@ async function takeFiles(list){ const files=[...list].filter(f=>f.type.startsWit
   queue.push(...files); if(!cur) nextFromQueue(); }
 async function nextFromQueue(){ const f=queue.shift(); if(!f){ return; }
   busy('Carregant la foto…'); await tick();
-  try{ const im=await loadImg(f); const c=canvasFrom(im,MAXIN); const src=await toBlob(c,0.9);
-    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src, corners:null, filter:'doc', rot:0, isNew:true};
+  try{ const im=await loadImg(f); const c=canvasFrom(im,MAXIN); const src=await toBlob(c,0.92);
+    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src, corners:null, filter:defFilter(), rot:0, isNew:true};
     busy(''); openEditor(p, c);
   }catch(e){ busy(''); toast('No he pogut obrir aquesta imatge.'); nextFromQueue(); } }
 $('#camIn').addEventListener('change', e=>{ takeFiles(e.target.files); e.target.value=''; });
@@ -405,7 +416,7 @@ async function openEditor(p, canvas){
   const ctx=canvas.getContext('2d',{willReadFrequently:true});
   cur={page:p, c:canvas, data:ctx.getImageData(0,0,canvas.width,canvas.height).data,
        corners:(p.corners||detect(canvas)||defaultCorners(canvas.width,canvas.height)).map(a=>a.slice()),
-       filter:p.filter||'doc', rot:p.rot||0, warped:null, step:1};
+       filter:p.filter||defFilter(), rot:p.rot||0, warped:null, step:1};
   $('#ed').hidden=false; document.body.style.overflow='hidden';
   const left=queue.length; $('#edSub').textContent = p.isNew ? (left?`queden ${left} fotos més`:'pàgina nova') : `pàg. ${pages.indexOf(p)+1}`;
   showStep(1);
@@ -459,7 +470,7 @@ async function renderPreview(){ document.querySelectorAll('.chip').forEach(c=>c.
   finalCanvas=rotated(applyFilter(cur.warped,cur.filter),cur.rot);
   const pv=$('#pv'); pv.width=finalCanvas.width; pv.height=finalCanvas.height; pv.getContext('2d').drawImage(finalCanvas,0,0); busy(''); }
 async function storePage(p, fc){
-  p.out=await toBlob(fc,0.85); p.thumb=await toBlob(canvasFrom(fc,360),0.8);
+  p.out=await toBlob(fc,0.92); p.thumb=await toBlob(canvasFrom(fc,360),0.8);
   dropUrl(p.id);
   if(p.isNew){ delete p.isNew; removeExamples(); pages.push(p); }
   if(p.example){ delete p.example; }
@@ -472,6 +483,18 @@ async function savePage(more){
   if(queue.length) nextFromQueue(); else if(more) startCapture();
 }
 $('#bSave').onclick=()=>savePage(false);
+function defFilter(){ try{ return localStorage.getItem('escaner-filter')||'color'; }catch(e){ return 'color'; } }
+const FNAME={color:'Color millorat',doc:'Document',bw:'Blanc i negre',orig:'Original'};
+async function reprocess(p,f){ const im=await loadImg(p.src); const c=canvasFrom(im,MAXIN);
+  const d=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height).data;
+  const q=p.corners||defaultCorners(c.width,c.height); p.filter=f;
+  const fc=rotated(applyFilter(warp(d,c.width,c.height,q),f),p.rot||0);
+  p.out=await toBlob(fc,0.92); p.thumb=await toBlob(canvasFrom(fc,360),0.8); dropUrl(p.id); dbPut(p); }
+$('#bAll').onclick=async()=>{ const f=cur.filter; try{ localStorage.setItem('escaner-filter',f); }catch(e){}
+  const others=pages.filter(p=>p!==cur.page && p.filter!==f);
+  for(let i=0;i<others.length;i++){ busy(`Aplicant ${FNAME[f]}… ${i+1} de ${others.length}`); await tick();
+    try{ await reprocess(others[i],f); }catch(e){} }
+  await savePage(false); toast(`${FNAME[f]} aplicat a totes les pàgines`); };
 $('#bSaveMore').onclick=()=>savePage(true);
 $('#edClose').onclick=()=>{ queue=[]; closeEditor(); };
 
@@ -483,8 +506,10 @@ $('#autoBtn').onclick=()=>{ autoOn=!autoOn; setAuto(); try{ localStorage.setItem
 $('#camTile').addEventListener('click',e=>{ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia){ e.preventDefault(); startCapture(); } });
 function startCapture(){ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) openCamera(); else $('#camIn').click(); }
 async function openCamera(){
-  try{ stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1440}}}); }
+  try{ stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}}); }
   catch(e){ liveOK=false; toast(e&&e.name==='NotAllowedError'?'Cal donar permís a la càmera. Mentrestant pots fer la foto amb el botó.':'No puc obrir la càmera en directe. Fes la foto amb el botó.'); return; }
+  try{ const tr=stream.getVideoTracks()[0], caps=tr.getCapabilities?tr.getCapabilities():{};
+    if(caps.focusMode&&caps.focusMode.includes('continuous')) await tr.applyConstraints({advanced:[{focusMode:'continuous'}]}); }catch(e){}
   vid.srcObject=stream; $('#cam').hidden=false; document.body.style.overflow='hidden'; setAuto(); camAdded=0; $('#lastBtn').style.visibility='hidden'; armed=true;
   smQ=null; prevQ=null; stableSince=0; holdUntil=performance.now()+800;
   try{ await vid.play(); }catch(e){}
@@ -523,13 +548,18 @@ function drawOverlay(prog){ const r=ov.getBoundingClientRect(), dpr=Math.min(2,w
 async function shoot(){ if(shooting||!vid.videoWidth) return; shooting=true;
   const fl=$('#flash'); fl.classList.add('on'); requestAnimationFrame(()=>requestAnimationFrame(()=>fl.classList.remove('on')));
   try{
-    const vw=vid.videoWidth, vh=vid.videoHeight, sc=Math.min(1,MAXIN/Math.max(vw,vh));
-    const c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc); c.getContext('2d').drawImage(vid,0,0,c.width,c.height);
-    let q = smQ ? smQ.map(p=>[p[0]*sc,p[1]*sc]) : (detect(c)||defaultCorners(c.width,c.height));
+    const vw=vid.videoWidth, vh=vid.videoHeight, liveQ=smQ;
+    let c=null;   // prefer a full-resolution still photo when the browser supports it
+    try{ if(window.ImageCapture&&stream){ $('#camMsg').textContent='Fent la foto…';
+      const blob=await new ImageCapture(stream.getVideoTracks()[0]).takePhoto(); const im=await loadImg(blob);
+      if(im.naturalWidth*im.naturalHeight > vw*vh) c=canvasFrom(im,MAXIN); } }catch(e){ c=null; }
+    if(!c){ const sc=Math.min(1,MAXIN/Math.max(vw,vh)); c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc); c.getContext('2d').drawImage(vid,0,0,c.width,c.height); }
+    const sameShape=Math.abs(c.width/c.height - vw/vh) < 0.02, k=c.width/vw;
+    let q = (liveQ && sameShape) ? liveQ.map(p=>[p[0]*k,p[1]*k]) : (detect(c) || defaultCorners(c.width,c.height));
     q=orderCorners(q);
     const data=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height).data;
-    const fc=rotated(applyFilter(warp(data,c.width,c.height,q),'doc'),0);
-    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src:await toBlob(c,0.9), corners:q, filter:'doc', rot:0, isNew:true};
+    const fc=rotated(applyFilter(warp(data,c.width,c.height,q),defFilter()),0);
+    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), src:await toBlob(c,0.9), corners:q, filter:defFilter(), rot:0, isNew:true};
     await storePage(p, fc); camAdded++;
     $('#lastImg').src=urlOf(p); $('#lastN').textContent=pages.length; $('#lastBtn').style.visibility='visible';
     $('#camMsg').textContent=`Pàgina ${pages.length} desada. Passa a la següent`;
@@ -552,7 +582,8 @@ async function makePdf(){ const {jsPDF}=window.jspdf; let doc;
   for(let i=0;i<pages.length;i++){ busy(`Creant el PDF… pàg. ${i+1} de ${pages.length}`); await tick();
     const p=pages[i], im=await loadImg(p.out), iw=im.naturalWidth, ih=im.naturalHeight, land=iw>ih, pw=land?297:210, ph=land?210:297;
     if(!doc) doc=new jsPDF({orientation:land?'l':'p',unit:'mm',format:'a4',compress:true}); else doc.addPage('a4',land?'l':'p');
-    const r=Math.min(pw/iw,ph/ih), w=iw*r, h=ih*r; const bytes=new Uint8Array(await p.out.arrayBuffer());
+    let blob=p.out; if($('#smallPdf').checked) blob=await toBlob(canvasFrom(im,1800),0.8);
+    const r=Math.min(pw/iw,ph/ih), w=iw*r, h=ih*r; const bytes=new Uint8Array(await blob.arrayBuffer());
     doc.addImage(bytes,'JPEG',(pw-w)/2,(ph-h)/2,w,h,undefined,'NONE'); }
   doc.setProperties({title:baseName()}); return doc.output('blob'); }
 function openSheet(){ $('#pdfInfo').textContent=`${pages.length} ${pages.length===1?'pàgina':'pàgines'} en un sol fitxer, mida A4 (210 × 297 mm)`;
@@ -598,9 +629,9 @@ async function makeExample(){
   for(let y=100;y<1500;y++) for(let X=100;X<1100;X++){ const den=Hm[6]*X+Hm[7]*y+1, u=(Hm[0]*X+Hm[1]*y+Hm[2])/den, v=(Hm[3]*X+Hm[4]*y+Hm[5])/den;
     if(u>=0&&v>=0&&u<pw-1&&v<ph-1){ const si=((v|0)*pw+(u|0))*4, di=(y*W+X)*4; b[di]=pd[si]; b[di+1]=pd[si+1]; b[di+2]=pd[si+2]; } }
   x.putImageData(bd,0,0);
-  const src=await toBlob(c,0.9); const cc=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,W,H).data;
-  const corners=detect(c)||q; const warped=warp(cc,W,H,orderCorners(corners)); const fc=rotated(applyFilter(warped,'doc'),0);
-  return {id:'example', example:true, src, corners, filter:'doc', rot:0, out:await toBlob(fc,0.85), thumb:await toBlob(canvasFrom(fc,360),0.8), order:0};
+  const src=await toBlob(c,0.92); const cc=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,W,H).data;
+  const corners=detect(c)||q; const warped=warp(cc,W,H,orderCorners(corners)); const fc=rotated(applyFilter(warped,'color'),0);
+  return {id:'example', example:true, src, corners, filter:'color', rot:0, out:await toBlob(fc,0.92), thumb:await toBlob(canvasFrom(fc,360),0.8), order:0};
 }
 
 /* ---------- boot ---------- */
