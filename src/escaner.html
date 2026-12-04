@@ -332,7 +332,8 @@ const urls = new Map();
 function rec(p){ return {id:p.id, order:p.order, src:p.src, corners:p.corners, filter:p.filter, rot:p.rot, out:p.out, thumb:p.thumb}; }
 function dbPut(p){ if(!p.example) tx('pages', st => st.put(rec(p))); }
 function dbDel(id){ tx('pages', st => st.delete(id)); }
-function saveOrder(){ pages.forEach((p,i)=>{ p.order = i; dbPut(p); }); }
+// only the list of ids is rewritten; each page's images are written once, when the page changes
+function saveOrder(){ pages.forEach((p,i)=>{ p.order=i; }); const ids=pages.filter(p=>!p.example).map(p=>p.id); tx('meta',st=>st.put(ids,'order')); }
 function saveName(){ const v = $('#docName').value; tx('meta', st => st.put(v,'name')); try{ localStorage.setItem('escaner-name', v); }catch(e){} }
 
 /* ---------- image helpers ---------- */
@@ -442,10 +443,12 @@ function rotated(img, rot){ // ImageData -> canvas
 /* ---------- main list ---------- */
 const ICON={up:'<path d="M12 19V5M6 11l6-6 6 6"/>',down:'<path d="M12 5v14M6 13l6 6 6-6"/>',del:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'};
 function ico(k,label,dis,act){ return `<button class="ib" type="button" data-act="${act}" aria-label="${label}" ${dis?'disabled':''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg></button>`; }
+let renderLater=false;
 function render(){
+  if(!$('#cam').hidden){ renderLater=true; return; } renderLater=false;
   const g=$('#grid'); g.innerHTML='';
   pages.forEach((p,i)=>{ const el=document.createElement('div'); el.className='card'; el.dataset.id=p.id;
-    el.innerHTML=`<button class="thumb" type="button" data-act="edit" aria-label="Edita la pàgina ${i+1}"><img alt="" src="${urlOf(p)}"></button>
+    el.innerHTML=`<button class="thumb" type="button" data-act="edit" aria-label="Edita la pàgina ${i+1}"><img alt="" loading="lazy" decoding="async" src="${urlOf(p)}"></button>
       ${p.example?'<span class="tag">Exemple</span>':''}
       <div class="row"><span class="n">pàg. ${i+1}</span><div class="btns">${ico('up','Puja',i===0,'up')}${ico('down','Baixa',i===pages.length-1,'down')}${ico('del','Esborra',false,'del')}</div></div>`;
     g.appendChild(el); });
@@ -459,7 +462,7 @@ $('#grid').addEventListener('click', e=>{
   if(act==='up'&&i>0){ [pages[i-1],pages[i]]=[pages[i],pages[i-1]]; saveOrder(); render(); }
   else if(act==='down'&&i<pages.length-1){ [pages[i+1],pages[i]]=[pages[i],pages[i+1]]; saveOrder(); render(); }
   else if(act==='del'){ const [p]=pages.splice(i,1); dbDel(p.id); render();
-    toast('Pàgina esborrada', ()=>{ pages.splice(Math.min(i,pages.length),0,p); saveOrder(); render(); }); }
+    toast('Pàgina esborrada', ()=>{ pages.splice(Math.min(i,pages.length),0,p); dbPut(p); saveOrder(); render(); }); }
   else if(act==='edit'){ openEditor(pages[i]); }
 });
 
@@ -566,13 +569,13 @@ function processInBackground(data,w,h,q,filter,rot){ // resolves {out, thumb}
   const id=++wSeq; return new Promise((res,rej)=>{ wJobs.set(id,{res,rej}); worker.postMessage({id,buf:data.buffer,w,h,q,filter,rot},[data.buffer]); }); }
 async function storeBlobs(p,out,thumb){ p.out=out; p.thumb=thumb; dropUrl(p.id);
   if(p.isNew){ delete p.isNew; removeExamples(); pages.push(p); }
-  saveOrder(); render(); }
+  dbPut(p); saveOrder(); render(); }
 async function storePage(p, fc){
   p.out=await toBlob(fc,0.92); p.thumb=await toBlob(canvasFrom(fc,360),0.8);
   dropUrl(p.id);
   if(p.isNew){ delete p.isNew; removeExamples(); pages.push(p); }
   if(p.example){ delete p.example; }
-  saveOrder(); render();
+  dbPut(p); saveOrder(); render();
 }
 async function savePage(more){
   busy('Desant…'); await tick();
@@ -621,7 +624,7 @@ async function openCamera(){
   try{ await vid.play(); }catch(e){}
   cancelAnimationFrame(raf); raf=requestAnimationFrame(loop);
 }
-async function closeCamera(){ if(pending){ busy('Acabant de desar les pàgines…'); await saveChain; busy(''); } cancelAnimationFrame(raf); raf=0; if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } vid.srcObject=null; $('#cam').hidden=true; document.body.style.overflow='';
+async function closeCamera(){ if(pending){ busy('Acabant de desar les pàgines…'); await saveChain; busy(''); } cancelAnimationFrame(raf); raf=0; if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } vid.srcObject=null; $('#cam').hidden=true; document.body.style.overflow=''; if(renderLater) render();
   if(camAdded) toast(`${camAdded} ${camAdded===1?'pàgina afegida':'pàgines afegides'}`); }
 $('#camClose').onclick=closeCamera; $('#camDone').onclick=closeCamera;
 $('#lastBtn').onclick=async()=>{ await closeCamera(); const p=pages[pages.length-1]; if(p) openEditor(p); };
@@ -852,7 +855,7 @@ let newArm=0;
 $('#newBtn').onclick=()=>{ if(!pages.length){ setDefaultName(); saveName(); return; }
   if(Date.now()-newArm>4000){ newArm=Date.now(); $('#newBtn').textContent='Segur?'; setTimeout(()=>{$('#newBtn').textContent='Nou';},4000); return; }
   newArm=0; $('#newBtn').textContent='Nou'; const old=pages; pages=[]; old.forEach(p=>{dbDel(p.id);}); setDefaultName(); saveName(); render();
-  toast('Document nou', ()=>{ pages=old; saveOrder(); render(); }); };
+  toast('Document nou', ()=>{ pages=old; old.forEach(dbPut); saveOrder(); render(); }); };
 function setDefaultName(){ const d=new Date(); const m=['gen.','febr.','març','abr.','maig','juny','jul.','ag.','set.','oct.','nov.','des.'][d.getMonth()];
   $('#docName').value=`Escaneig ${d.getDate()} ${m} ${String(d.getHours()).padStart(2,'0')}.${String(d.getMinutes()).padStart(2,'0')}`; }
 $('#docName').addEventListener('change',saveName);
@@ -889,7 +892,8 @@ async function makeExample(){
   if(name) $('#docName').value=name; else setDefaultName();
   let saved=null; try{ saved=await new Promise(async res=>{ const d=await idb(); if(!d) return res(null);
     try{ const r=d.transaction('pages').objectStore('pages').getAll(); r.onsuccess=()=>res(r.result); r.onerror=()=>res(null); }catch(e){ res(null); } }); }catch(e){}
-  if(saved&&saved.length){ pages=saved.sort((a,b)=>a.order-b.order); }
+  if(saved&&saved.length){ const ord=await tx('meta',st=>st.get('order')); const pos=new Map((ord||[]).map((id,i)=>[id,i]));
+    pages=saved.sort((a,b)=>(pos.has(a.id)?pos.get(a.id):1e6+a.order)-(pos.has(b.id)?pos.get(b.id):1e6+b.order)); }
   else { try{ pages=[await makeExample()]; }catch(e){ pages=[]; } }
   render();
 })();
