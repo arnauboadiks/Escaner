@@ -241,6 +241,7 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
     <div class="ct">
       <button class="ib" id="camClose" type="button" aria-label="Tanca la càmera"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       <div style="display:flex;gap:8px">
+        <button class="chip" id="cropBtn" type="button" aria-pressed="true">Retalla: sí</button>
         <button class="chip" id="hiBtn" type="button" aria-pressed="true">Qualitat: màxima</button>
         <button class="chip" id="autoBtn" type="button" aria-pressed="true">Automàtica: sí</button>
       </div>
@@ -289,6 +290,8 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
 <div class="scrim" id="scrim" hidden></div>
 <div class="sheet" id="sheet" hidden><div class="in">
   <h3 id="sheetTitle">Com el vols desar?</h3>
+  <div><div class="lbl" style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Mida del fitxer</div>
+    <div class="seg" id="sizeSeg" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px"></div></div>
   <button class="opt" id="oPdf" type="button">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>
     <div><b>PDF</b><span id="pdfInfo">Totes les pàgines en un sol fitxer, mida A4</span></div></button>
@@ -301,7 +304,6 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
   <button class="opt" id="oZip" type="button">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z"/><path d="M12 3v2M12 7v2M12 11v2M10 15h4v3h-4z"/></svg>
     <div><b>Imatges en un ZIP</b><span>Totes les imatges dins d'un sol fitxer comprimit</span></div></button>
-  <label class="note" for="smallPdf" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="smallPdf"> Fitxer més petit (perd una mica de qualitat)</label>
   <p class="note" id="dlNote" hidden></p>
   <button class="btn" id="oCancel" type="button">Tanca</button>
 </div></div>
@@ -599,8 +601,12 @@ const vid=$('#vid'), ov=$('#ov'); let stream=null, liveOK=!window.claude, raf=0,
 try{ autoOn=localStorage.getItem('escaner-auto')!=='0'; }catch(e){}
 let pending=0, saveChain=Promise.resolve();
 let hiRes=false; try{ hiRes=localStorage.getItem('escaner-hires2')==='1'; }catch(e){}
-function setAuto(){ const b=$('#autoBtn'); b.setAttribute('aria-pressed',String(autoOn)); b.textContent='Automàtica: '+(autoOn?'sí':'no');
-  const h=$('#hiBtn'); h.hidden=!window.ImageCapture; h.setAttribute('aria-pressed',String(hiRes)); h.textContent='Qualitat: '+(hiRes?'màxima':'ràpida'); }
+let cropOn=true; try{ cropOn=localStorage.getItem('escaner-crop')!=='0'; }catch(e){}
+$('#cropBtn').onclick=()=>{ cropOn=!cropOn; smQ=null; prevQ=null; stableSince=0; setAuto(); try{ localStorage.setItem('escaner-crop',cropOn?'1':'0'); }catch(e){}
+  toast(cropOn?'Retallarà i redreçarà el full':'Foto a seques: sense retallar ni filtres'); };
+function setAuto(){ const cb=$('#cropBtn'); cb.setAttribute('aria-pressed',String(cropOn)); cb.textContent='Retalla: '+(cropOn?'sí':'no');
+  const b=$('#autoBtn'); b.hidden=!cropOn; b.setAttribute('aria-pressed',String(autoOn)); b.textContent='Auto: '+(autoOn?'sí':'no');
+  const h=$('#hiBtn'); h.hidden=!window.ImageCapture; h.setAttribute('aria-pressed',String(hiRes)); h.textContent=hiRes?'Màxima':'Ràpida'; }
 $('#hiBtn').onclick=()=>{ hiRes=!hiRes; setAuto(); try{ localStorage.setItem('escaner-hires2',hiRes?'1':'0'); }catch(e){} };
 $('#autoBtn').onclick=()=>{ autoOn=!autoOn; setAuto(); try{ localStorage.setItem('escaner-auto',autoOn?'1':'0'); }catch(e){} };
 $('#camTile').addEventListener('click',e=>{ if(liveOK && navigator.mediaDevices && navigator.mediaDevices.getUserMedia){ e.preventDefault(); startCapture(); } });
@@ -626,6 +632,7 @@ function frameQuad(){ const vw=vid.videoWidth, vh=vid.videoHeight; if(!vw) retur
   small.getContext('2d',{willReadFrequently:true}).drawImage(vid,0,0,small.width,small.height);
   const q=detect(small); if(!q) return null; const k=1/s; return orderCorners(q.map(p=>[p[0]*k,p[1]*k])); }
 function loop(t){ raf=requestAnimationFrame(loop); if(t-lastT<110 || shooting) return; lastT=t;
+  if(!cropOn){ smQ=null; drawOverlay(0); $('#camMsg').textContent='Foto a seques. Prem el botó'; return; }
   const q=frameQuad(), vw=vid.videoWidth, vh=vid.videoHeight; if(!vw) return;
   const diag=Math.hypot(vw,vh);
   if(q){ smQ = smQ ? smQ.map((p,i)=>[p[0]*.5+q[i][0]*.5, p[1]*.5+q[i][1]*.5]) : q;
@@ -655,7 +662,7 @@ function sharpness(c,q){ // variance of the Laplacian over the middle of the pag
   const m=s/n; return s2/n-m*m; }
 function frameCanvas(){ const vw=vid.videoWidth, vh=vid.videoHeight, sc=Math.min(1,MAXIN/Math.max(vw,vh));
   const c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc); c.getContext('2d').drawImage(vid,0,0,c.width,c.height); return c; }
-function quadFor(c, liveQ){ const vw=vid.videoWidth, vh=vid.videoHeight, same=Math.abs(c.width/c.height-vw/vh)<0.02, k=c.width/vw;
+function quadFor(c, liveQ){ if(!cropOn) return fullCorners(c.width,c.height); const vw=vid.videoWidth, vh=vid.videoHeight, same=Math.abs(c.width/c.height-vw/vh)<0.02, k=c.width/vw;
   return orderCorners((liveQ&&same) ? liveQ.map(p=>[p[0]*k,p[1]*k]) : (detect(c)||defaultCorners(c.width,c.height))); }
 async function shoot(){ if(shooting||!vid.videoWidth) return; shooting=true;
   const liveQ=smQ;
@@ -670,7 +677,7 @@ async function shoot(){ if(shooting||!vid.videoWidth) return; shooting=true;
         if(im.naturalWidth*im.naturalHeight > c.width*c.height*1.2){ const c2=canvasFrom(im,MAXIN), q2=quadFor(c2,liveQ);
           if(sharpness(c2,q2) >= sharpness(c,q)*0.85){ c=c2; q=q2; } } }catch(e){} }
     const data=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height).data;
-    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), corners:q, filter:defFilter(), rot:0, isNew:true};
+    const p={id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), corners:q, filter:cropOn?defFilter():'orig', rot:0, isNew:true};
     const srcP=toBlob(c,0.92), resP=processInBackground(data,c.width,c.height,q,p.filter,0);
     pending++; camAdded++; const n=pages.length+pending;
     $('#camMsg').textContent=`Pàgina ${n} feta. Passa a la següent`;
@@ -795,11 +802,19 @@ async function saveFile(filename, data){
   if(!window.claude){ const a=document.createElement('a'); a.href=URL.createObjectURL(data instanceof Blob?data:new Blob([data])); a.download=filename; a.click(); return true; }
   toast('Desar fitxers no està disponible en aquesta vista.'); return false;
 }
+/* export size presets: the long side in pixels and the JPEG quality */
+const SIZES={small:{name:'Petit',px:1400,q:0.6,hint:'per enviar'},normal:{name:'Normal',px:1800,q:0.72,hint:'equilibrat'},max:{name:'Màxim',px:0,q:0,hint:'més nitidesa'}};
+let outSize='normal'; try{ outSize=localStorage.getItem('escaner-size')||'normal'; }catch(e){} if(!SIZES[outSize]) outSize='normal';
+function sizePills(){ $('#sizeSeg').innerHTML=Object.entries(SIZES).map(([k,v])=>`<button class="pill" type="button" data-v="${k}" aria-pressed="${k===outSize}">${v.name}<small>${v.hint}</small></button>`).join(''); }
+$('#sizeSeg').addEventListener('click',e=>{ const b=e.target.closest('.pill'); if(!b) return; outSize=b.dataset.v; try{ localStorage.setItem('escaner-size',outSize); }catch(e){} sizePills(); });
+async function exportBlob(p,im){ const z=SIZES[outSize]; if(!z.px) return p.out; im=im||await loadImg(p.out);
+  if(Math.max(im.naturalWidth,im.naturalHeight)<=z.px && z.q>=0.9) return p.out; return toBlob(canvasFrom(im,z.px),z.q); }
+const mb=b=>(b.size/1048576).toLocaleString('ca',{maximumFractionDigits:1})+' MB';
 async function makePdf(){ const {jsPDF}=window.jspdf; let doc;
   for(let i=0;i<pages.length;i++){ busy(`Creant el PDF… pàg. ${i+1} de ${pages.length}`); await tick();
     const p=pages[i], im=await loadImg(p.out), iw=im.naturalWidth, ih=im.naturalHeight, land=iw>ih, pw=land?297:210, ph=land?210:297;
     if(!doc) doc=new jsPDF({orientation:land?'l':'p',unit:'mm',format:'a4',compress:true}); else doc.addPage('a4',land?'l':'p');
-    let blob=p.out; if($('#smallPdf').checked) blob=await toBlob(canvasFrom(im,1800),0.8);
+    const blob=await exportBlob(p,im);
     const r=Math.min(pw/iw,ph/ih), w=iw*r, h=ih*r; const bytes=new Uint8Array(await blob.arrayBuffer());
     doc.addImage(bytes,'JPEG',(pw-w)/2,(ph-h)/2,w,h,undefined,'NONE'); }
   doc.setProperties({title:baseName()}); return doc.output('blob'); }
@@ -812,8 +827,10 @@ async function shareFiles(files){
   try{ await navigator.share({files, title:baseName()}); }
   catch(e){ if(e&&e.name==='NotAllowedError') toast('El fitxer ja està a punt.', go, 'Comparteix'); else if(e&&e.name!=='AbortError') toast('No s\'ha pogut compartir.'); } }
 $('#shareBtn').onclick=()=>{ sheetMode='share'; openSheet(); };
-$('#oShareJpg').onclick=async()=>{ closeSheet(); const files=pages.map((p,i)=>new File([p.out], `${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, {type:'image/jpeg'})); await shareFiles(files); };
-function openSheet(){ const sh=sheetMode==='share'; $('#sheetTitle').textContent=sh?'Què vols compartir?':'Com el vols desar?';
+$('#oShareJpg').onclick=async()=>{ closeSheet(); const files=[];
+  for(let i=0;i<pages.length;i++){ busy(`Preparant les imatges… ${i+1} de ${pages.length}`); await tick(); files.push(new File([await exportBlob(pages[i])], `${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, {type:'image/jpeg'})); }
+  busy(''); await shareFiles(files); };
+function openSheet(){ sizePills(); const sh=sheetMode==='share'; $('#sheetTitle').textContent=sh?'Què vols compartir?':'Com el vols desar?';
   $('#oJpg').hidden=sh; $('#oZip').hidden=sh; $('#oShareJpg').hidden=!sh;
   $('#pdfInfo').textContent=`${pages.length} ${pages.length===1?'pàgina':'pàgines'} en un sol fitxer, mida A4 (210 × 297 mm)`;
   $('#scrim').hidden=false; $('#sheet').hidden=false; }
@@ -821,12 +838,12 @@ function closeSheet(){ $('#scrim').hidden=true; $('#sheet').hidden=true; }
 $('#expBtn').onclick=()=>{ sheetMode='save'; openSheet(); }; $('#scrim').onclick=closeSheet; $('#oCancel').onclick=closeSheet;
 $('#oPdf').onclick=async()=>{ closeSheet(); const sh=sheetMode==='share'; try{ const b=await makePdf(); busy('');
   if(sh) await shareFiles([new File([b], baseName()+'.pdf', {type:'application/pdf'})]);
-  else if(await saveFile(baseName()+'.pdf',b)) toast('PDF desat'); }catch(e){ busy(''); toast('No s\'ha pogut crear el PDF.'); } };
+  else if(await saveFile(baseName()+'.pdf',b)) toast(`PDF desat (${mb(b)})`); }catch(e){ busy(''); toast('No s\'ha pogut crear el PDF.'); } };
 $('#oJpg').onclick=async()=>{ closeSheet(); const n=pages.length; let ok=0;
-  for(let i=0;i<n;i++){ const r=await saveFile(n===1?baseName()+'.jpg':`${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, pages[i].out); if(!r) break; ok++; }
+  for(let i=0;i<n;i++){ const r=await saveFile(n===1?baseName()+'.jpg':`${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, await exportBlob(pages[i])); if(!r) break; ok++; }
   if(ok) toast(ok===1?'Imatge desada':`${ok} imatges desades`); };
 $('#oZip').onclick=async()=>{ closeSheet(); try{ busy('Preparant el ZIP…'); await tick(); const z=new JSZip();
-  pages.forEach((p,i)=>z.file(`${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, p.out));
+  for(let i=0;i<pages.length;i++){ busy(`Preparant el ZIP… ${i+1} de ${pages.length}`); await tick(); z.file(`${baseName()} - pàg ${String(i+1).padStart(2,'0')}.jpg`, await exportBlob(pages[i])); }
   const b=await z.generateAsync({type:'blob',compression:'STORE'}); busy(''); if(await saveFile(baseName()+'.zip',b)) toast('ZIP desat'); }
   catch(e){ busy(''); toast('No s\'ha pogut crear el ZIP.'); } };
 
